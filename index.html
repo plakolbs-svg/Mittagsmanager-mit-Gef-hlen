@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Mittagsmanager Online</title>
+<style>
+body { font-family: Arial; max-width: 900px; margin: 30px auto; line-height: 1.6; }
+h2,h3 { color:#333; }
+input[type=text], input[type=time]{padding:6px;margin-bottom:5px;}
+button{padding:6px 10px;border-radius:5px;color:white;border:none;margin-right:6px;cursor:pointer; white-space: nowrap;}
+.mc3{background-color:#4CAF50;}       
+.mc4{background-color:#2196F3;}       
+.spar{background-color:#f44336;}      
+.antonia{background-color:#9C27B0;}   
+.bestellen{background-color:#FF9800;} 
+.termin{background-color:#607D8B;}    
+.habmit{background-color:#FF5722;}    
+button.active { box-shadow:0 0 0 2px #000 inset; }
+button:disabled{opacity:0.5;cursor:not-allowed;}
+table{width:100%;border-collapse:collapse;margin-top:10px;}
+td,th{border:1px solid #ddd;padding:6px;text-align:center;}
+th{background:#eee;}
+select { margin-left:4px; padding:4px 6px; border-radius:6px; border:1px solid #ccc; font-size:14px; }
+.order-input { width:250px; padding:6px; margin-top:6px; display:none; }
+.person-row { display:flex; align-items:center; gap:6px; margin-bottom:6px; flex-wrap:wrap; }
+.person-row > * { flex-shrink:0; }
+</style>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+</head>
+<body>
+
+<h2>🍽 Mittagsmanager Online</h2>
+
+<p>Gib die heutigen Gerichte ein:</p>
+
+<h3>MC 3</h3>
+<div id="mc3-inputs">
+  <input type="text" placeholder="MC3 Gericht 1">
+  <input type="text" placeholder="MC3 Gericht 2">
+  <input type="text" placeholder="MC3 Gericht 3">
+  <input type="text" placeholder="MC3 Gericht 4">
+</div>
+
+<h3>MC 4</h3>
+<div id="mc4-inputs">
+  <input type="text" placeholder="MC4 Gericht 1">
+  <input type="text" placeholder="MC4 Gericht 2">
+</div>
+
+<button id="save">Gerichte speichern & Abstimmen</button>
+
+<!-- Übersicht der Gerichte -->
+<div id="menu-display" style="margin-top:20px;"></div>
+
+<div id="vote-section" style="margin-top:20px;"></div>
+
+<h3>📊 Aktueller Stand</h3>
+<table>
+<thead>
+<tr><th>Name</th><th>Wahl / Bestellung / Stimmung / Pause</th></tr>
+</thead>
+<tbody id="result-table"></tbody>
+<tr><td colspan="2">Mittagspausenzeit (Mittelwert): <span id="avg-time">–</span></td></tr>
+</table>
+
+<script>
+// --- Firebase Konfiguration ---
+const firebaseConfig = {
+  apiKey: "AIzaSyBfZOXN3CDlOkZljndsELSopwcJ8CH_o3U",
+  authDomain: "mittagessen2-d5e52.firebaseapp.com",
+  projectId: "mittagessen2-d5e52",
+  storageBucket: "mittagessen2-d5e52.firebasestorage.app",
+  messagingSenderId: "839223132013",
+  appId: "1:839223132013:web:c93a585a31aed2b14ba464"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+// --- Kollegen alphabetisch ---
+let kollegen = ["Philipp","Bernd","Marion","Caro","Eva","Susi"];
+kollegen.sort();
+
+// --- Stimmungsmöglichkeiten ---
+const emotions = ["😊 glücklich","😐 neutral","😢 traurig","😠 wütend","🤒 müde","🤯 gestresst","🤩 motiviert"];
+
+// --- Dropdown Optionen ---
+const dropdownOptions = ["dort essen", "im Büro essen", "mitnehmen"];
+const dropdownEligible = ["MC 3","MC 4","Spar","Antonia"];
+
+// --- Abstimmung erlaubt bis 17 Uhr ---
+function votingAllowed(){ return new Date().getHours()<17; }
+
+// --- Anzeigen der Gerichte oben ---
+function displayMenuOverview(menu){
+  let html="<h3>Gerichte heute:</h3>";
+  if(menu && menu.mc3) html += "<h4>MC 3</h4><ul>"+menu.mc3.map(g=>`<li>${escapeHtml(g)}</li>`).join('')+"</ul>";
+  if(menu && menu.mc4) html += "<h4>MC 4</h4><ul>"+menu.mc4.map(g=>`<li>${escapeHtml(g)}</li>`).join('')+"</ul>";
+  document.getElementById("menu-display").innerHTML=html;
+}
+
+// --- Anzeigen der Personen + Buttons ---
+function displayMenu(menu,votes){
+  displayMenuOverview(menu);
+  const voteDiv = document.getElementById("vote-section");
+  voteDiv.innerHTML = kollegen.map(name=>{
+    const voted = votes && votes[name];
+    const main = voted ? voted.main || "" : "";
+    const subChoice = voted ? voted.sub || "" : "";
+    const orderText = voted ? voted.orderText || "" : "";
+    const emotionVal = voted ? voted.emotion || "" : "";
+    const hasOrdered = voted ? voted.hasOrdered || "" : "";
+    const pauseTime = voted ? voted.pauseTime || "" : "";
+
+    const emoHtml = `<select id="emo-${escapeId(name)}" onchange="updateEmotion('${escapeJs(name)}')">
+      <option value="">– Stimmung –</option>
+      ${emotions.map(e=>`<option ${emotionVal===e?'selected':''}>${e}</option>`).join('')}
+    </select>`;
+
+    const subHtml = `<select id="subChoice-${escapeId(name)}" onchange="updateSubChoice('${escapeJs(name)}')">
+      <option value="">– Unterkategorie –</option>
+      ${dropdownOptions.map(o=>`<option value="${o}" ${subChoice===o?'selected':''}>${o}</option>`).join('')}
+    </select>`;
+
+    const orderInputHtml = `<input type="text" class="order-input" id="orderText-${escapeId(name)}"
+      placeholder="Restaurantwunsch" value="${escapeHtml(orderText)}"
+      onchange="updateOrderText('${escapeJs(name)}')" style="display:${main==='Bestellen'?'inline-block':'none'};">`;
+
+    const hasWithHtml = `<button class="habmit ${hasOrdered==='Ja'?'active':''}" id="hasWith-${escapeId(name)}" 
+      onclick="toggleHasWith('${escapeJs(name)}')">Hab was mit</button>`;
+
+    const timeHtml = `<input type="time" id="pause-${escapeId(name)}" value="${pauseTime}" onchange="updatePause('${escapeJs(name)}')">`;
+
+    const buttonsHtml = `
+      <button class="mc3" onclick="vote('${escapeJs(name)}','MC 3')">MC 3</button>
+      <button class="mc4" onclick="vote('${escapeJs(name)}','MC 4')">MC 4</button>
+      <button class="spar" onclick="vote('${escapeJs(name)}','Spar')">Spar</button>
+      <button class="antonia" onclick="vote('${escapeJs(name)}','Antonia')">Antonia</button>
+      <button class="bestellen" onclick="vote('${escapeJs(name)}','Bestellen')">Bestellen</button>
+      <button class="termin" onclick="vote('${escapeJs(name)}','Termin')">Termin</button>
+      ${hasWithHtml} ${subHtml}`;
+
+    return `<div class="person-row">
+      ${emoHtml} <b>${escapeHtml(name)}</b>
+      ${buttonsHtml}
+      ${orderInputHtml}
+      ${timeHtml}
+      <button onclick="resetVote('${escapeJs(name)}')">Zurücksetzen</button>
+    </div>`;
+  }).join("");
+  updateAverage();
+}
+
+// --- Firebase Speicherfunktionen ---
+document.getElementById("save").addEventListener("click", ()=>{
+  const mc3 = [...document.querySelectorAll("#mc3-inputs input")].map(i=>i.value.trim()).filter(v=>v);
+  const mc4 = [...document.querySelectorAll("#mc4-inputs input")].map(i=>i.value.trim()).filter(v=>v);
+  if(mc3.length===0 && mc4.length===0){ alert("Bitte mindestens ein Gericht eingeben!"); return; }
+  db.ref('menus').set({ mc3, mc4 }).then(()=>{
+    alert("Gerichte gespeichert! Kollegen können jetzt abstimmen.");
+    db.ref('votes').once('value').then(voteSnap=>{
+      displayMenu({mc3,mc4}, voteSnap.val()||{});
+    });
+  });
+});
+
+function vote(name,option){
+  if(!votingAllowed()){ alert("Abstimmung nach 17 Uhr nicht mehr möglich!"); return; }
+  const orderEl = document.getElementById('orderText-'+sanitizeId(name));
+  db.ref('votes/'+name).once('value').then(snap=>{
+    const c = snap.val()||{};
+    c.main = option;
+    c.orderText = option==='Bestellen'?orderEl.value||"":"";
+    db.ref('votes/'+name).set(c);
+    if(orderEl) orderEl.style.display = option==='Bestellen'?'inline-block':'none';
+  });
+}
+
+function toggleHasWith(name){
+  const btn = document.getElementById('hasWith-'+sanitizeId(name));
+  db.ref('votes/'+name).once('value').then(snap=>{
+    const c=snap.val()||{};
+    if(c.hasOrdered==='Ja'){ c.hasOrdered='Nein'; btn.classList.remove('active'); }
+    else{ c.hasOrdered='Ja'; btn.classList.add('active'); }
+    db.ref('votes/'+name).set(c);
+  });
+}
+
+function updateSubChoice(name){ const val=document.getElementById('subChoice-'+sanitizeId(name)).value; db.ref('votes/'+name).once('value').then(snap=>{ const c=snap.val()||{}; c.sub=val; db.ref('votes/'+name).set(c); }); }
+function updateOrderText(name){ const val=document.getElementById('orderText-'+sanitizeId(name)).value; db.ref('votes/'+name).once('value').then(snap=>{ const c=snap.val()||{}; c.orderText=c.main==='Bestellen'?val:""; db.ref('votes/'+name).set(c); }); }
+function updateEmotion(name){ const val=document.getElementById('emo-'+sanitizeId(name)).value; db.ref('votes/'+name).once('value').then(snap=>{ const c=snap.val()||{}; c.emotion=val; db.ref('votes/'+name).set(c); }); }
+function updatePause(name){ const val=document.getElementById('pause-'+sanitizeId(name)).value; db.ref('votes/'+name).once('value').then(snap=>{ const c=snap.val()||{}; c.pauseTime=val; db.ref('votes/'+name).set(c).then(updateAverage); }); }
+
+function resetVote(name){
+  db.ref('votes/'+name).remove().then(()=>{
+    ['orderText','emo','hasWith','pause','subChoice'].forEach(id=>{
+      const el=document.getElementById(id+'-'+sanitizeId(name));
+      if(el){ if(id==='orderText') el.style.display='none'; el.value=''; if(id==='hasWith') el.classList.remove('active'); }
+    });
+    updateAverage();
+  });
+}
+
+function updateAverage(){
+  const times=[...document.querySelectorAll('input[type="time"]')].map(i=>i.value).filter(v=>v);
+  if(times.length===0){ document.getElementById("avg-time").textContent="–"; return; }
+  const minutes=times.map(t=>{ const [h,m]=t.split(":").map(Number); return h*60+m; });
+  const avgMin=Math.round(minutes.reduce((a,b)=>a+b)/minutes.length);
+  const h=String(Math.floor(avgMin/60)).padStart(2,'0'); const m=String(avgMin%60).padStart(2,'0');
+  document.getElementById("avg-time").textContent=`${h}:${m}`;
+}
+
+// --- Live Updates ---
+db.ref('menus').on('value', menuSnap=>{
+  const menu = menuSnap.val();
+  db.ref('votes').once('value').then(voteSnap=>{
+    displayMenu(menu||{},voteSnap.val()||{});
+  });
+});
+
+db.ref('votes').on('value', snapshot=>{
+  const votes = snapshot.val()||{};
+  const rows = kollegen.map(n=>{
+    const v=votes[n]; if(!v) return `<tr><td>${escapeHtml(n)}</td><td>—</td></tr>`;
+    const main=v.main||""; const sub=(dropdownEligible.includes(main)?(v.sub||""):"");
+    const order=(main==='Bestellen' && v.orderText)?` (${escapeHtml(v.orderText)})`:"";
+    const emo=v.emotion?` | ${escapeHtml(v.emotion)}`:"";
+    const has=v.hasOrdered==='Ja'?` | Hab was mit`:"";
+    const pause=v.pauseTime?` | ${v.pauseTime}`:"";
+    return `<tr><td>${escapeHtml(n)}</td><td>${escapeHtml(main)}${sub?` – ${escapeHtml(sub)}`:""}${order}${emo}${has}${pause}</td></tr>`;
+  }).join("");
+  document.getElementById("result-table").innerHTML=rows;
+  updateAverage();
+});
+
+// --- Hilfsfunktionen ---
+function escapeHtml(str){if(!str && str!=="") return "";return String(str).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#039;");}
+function sanitizeId(s){return String(s).replace(/\s+/g,"_").replace(/[^A-Za-z0-9_\-]/g,"");}
+function escapeId(s){return sanitizeId(s);}
+function escapeJs(s){return String(s).replace(/'/g,"\\'");}
+</script>
+</body>
+</html>
